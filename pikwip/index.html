@@ -77,8 +77,46 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
-const P2P_APPID = 'pikwip-lcs-v1';
-const P2P_RELAYS = ['wss://broker.emqx.io:8084/mqtt'];
+// ICE 服务器：国内可用 STUN 冗余（Trystero 默认的几个里有不通的）
+const ICE_SERVERS = [
+  { urls: 'stun:stun.chat.bilibili.com:3478' },
+  { urls: 'stun:stun.miwifi.com:3478' },
+  { urls: 'stun:stun.hitv.com:3478' },
+  { urls: 'stun:stun.cdnbye.com:3478' },
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.nextcloud.com:443' },
+];
+const ROOM_CONFIG = {
+  appId: 'pikwip-lcs-v1',
+  relayUrls: ['wss://broker.emqx.io:8084/mqtt'],
+  trickleIce: true,
+  rtcConfig: { iceServers: ICE_SERVERS },
+};
+
+// P2P 错误码人话版
+const P2P_ERR = {
+  'peer-connect-failed': '与该玩家直连失败（NAT 打洞不通，需要中继/TURN）',
+  'relay-failed': '连不上配对服务器（网络到 broker 有问题）',
+  'handshake-failed': '握手失败',
+  'peer-error': '对方连接出错',
+  'room-full': '房间满了',
+  'decrypt-failed': '密钥不一致',
+  'identity-failed': '身份初始化失败',
+  'plugin-failed': '插件加载失败',
+  banned: '被移出房间',
+};
+function p2pErrText(e) {
+  if (!e) return '未知错误';
+  const code = e.code || 'unknown';
+  const human = P2P_ERR[code] || (e.message || String(e));
+  const bits = [code, human];
+  if (e.peerId) bits.push('peer=' + String(e.peerId).slice(0, 6));
+  if (e.turnConfigured === false) bits.push('未配TURN');
+  if (e.turnConfigured === true) bits.push('已配TURN但仍失败');
+  return bits.join(' | ');
+}
+
 
 const st = { room: null, joined: false, peer: null, rtt: null, keys: new Set(), buttons: 0 };
 window.__st = st;
@@ -102,7 +140,7 @@ async function join(code) {
   $('btnJoin').disabled = true;
 
   try {
-    roomObj = window.Trystero.joinMqtt({ appId: P2P_APPID, relayUrls: P2P_RELAYS }, 'pikwip-' + code);
+    roomObj = window.Trystero.joinMqtt(ROOM_CONFIG, 'pikwip-' + code);
     await roomObj.ready;
     st.joined = true;
     $('gate').classList.add('hide');
@@ -132,7 +170,14 @@ async function join(code) {
       setDot('warn', '房主断开了');
       hint('房主断开了，等他重开房', 4000);
     });
-    roomObj.onError((e) => { setDot('warn', '错误：' + e); });
+    roomObj.onError((e) => {
+      const t = p2pErrText(e);
+      setDot('warn', 'P2P：' + t);
+      hint('连接问题：' + t, 6000);
+      console.warn('[p2p] room error', e);
+      window.__lastP2PError = { code: e && e.code, message: e && e.message,
+        peerId: e && e.peerId, turnConfigured: e && e.turnConfigured, text: t };
+    });
 
     setInterval(() => {
       let n = 0;

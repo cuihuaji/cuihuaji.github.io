@@ -264,8 +264,46 @@ $('btnCopy').onclick = () => {
 };
 
 // ---------- 6. 推流：Trystero（公共 MQTT 配对，零自建服务器、零端口、零防火墙）
-const P2P_APPID = 'pikwip-lcs-v1';
-const P2P_RELAYS = ['wss://broker.emqx.io:8084/mqtt'];
+// ICE 服务器：国内可用 STUN 冗余（Trystero 默认的几个里有不通的）
+const ICE_SERVERS = [
+  { urls: 'stun:stun.chat.bilibili.com:3478' },
+  { urls: 'stun:stun.miwifi.com:3478' },
+  { urls: 'stun:stun.hitv.com:3478' },
+  { urls: 'stun:stun.cdnbye.com:3478' },
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.nextcloud.com:443' },
+];
+const ROOM_CONFIG = {
+  appId: 'pikwip-lcs-v1',
+  relayUrls: ['wss://broker.emqx.io:8084/mqtt'],
+  trickleIce: true,
+  rtcConfig: { iceServers: ICE_SERVERS },
+};
+
+// P2P 错误码人话版
+const P2P_ERR = {
+  'peer-connect-failed': '与该玩家直连失败（NAT 打洞不通，需要中继/TURN）',
+  'relay-failed': '连不上配对服务器（网络到 broker 有问题）',
+  'handshake-failed': '握手失败',
+  'peer-error': '对方连接出错',
+  'room-full': '房间满了',
+  'decrypt-failed': '密钥不一致',
+  'identity-failed': '身份初始化失败',
+  'plugin-failed': '插件加载失败',
+  banned: '被移出房间',
+};
+function p2pErrText(e) {
+  if (!e) return '未知错误';
+  const code = e.code || 'unknown';
+  const human = P2P_ERR[code] || (e.message || String(e));
+  const bits = [code, human];
+  if (e.peerId) bits.push('peer=' + String(e.peerId).slice(0, 6));
+  if (e.turnConfigured === false) bits.push('未配TURN');
+  if (e.turnConfigured === true) bits.push('已配TURN但仍失败');
+  return bits.join(' | ');
+}
+
 let p2pRoom = null;
 
 function grabStream() {
@@ -306,7 +344,7 @@ async function startPeer() {
   if (audioTrack) { try { video.addTrack(audioTrack); } catch (e) {} }
 
   $('peerState').textContent = '正在连配对网络…';
-  p2pRoom = window.Trystero.joinMqtt({ appId: P2P_APPID, relayUrls: P2P_RELAYS }, 'pikwip-' + room);
+  p2pRoom = window.Trystero.joinMqtt(ROOM_CONFIG, 'pikwip-' + room);
   await p2pRoom.ready;
 
   // 监听先注册，再推流：这样“未来加入的 peer”也能收到画面
@@ -333,7 +371,14 @@ async function startPeer() {
     $('peerState').textContent = '好友已离开，等他重进';
     releaseAll();
   });
-  p2pRoom.onError((e) => { $('peerState').textContent = 'P2P 错误：' + e; });
+  p2pRoom.onError((e) => {
+    const t = p2pErrText(e);
+    $('peerState').textContent = 'P2P 错误：' + t;
+    $('dotPeer').className = 'dot warn';
+    console.warn('[p2p] room error', e);
+    window.__lastP2PError = { code: e && e.code, message: e && e.message,
+      peerId: e && e.peerId, turnConfigured: e && e.turnConfigured, text: t };
+  });
 
   await p2pRoom.addStream(video);
 
@@ -399,6 +444,7 @@ window.__dbg = () => ({
   rtt: state.rtt,
   held: [...held],
   stream: state.stream ? 'live' : null,
+  lastError: window.__lastP2PError || null,
 });
 window.__fire = (code, down) => { fireKey(down ? 'keydown' : 'keyup', code); };
 </script>
