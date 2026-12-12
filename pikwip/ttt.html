@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>P2P 井字棋 · 链路诊断</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: #0b0b12; color: #e8e8f2;
+    font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .wrap { width: 100%; max-width: 460px; }
+  h1 { font-size: 17px; font-weight: 600; margin: 0 0 4px; }
+  .sub { font-size: 12px; color: #7b7b90; margin-bottom: 16px; }
+  .row { display: flex; gap: 8px; margin-bottom: 10px; }
+  input { flex: 1; background: #15151f; border: 1px solid #2a2a3c; color: #e8e8f2;
+    border-radius: 8px; padding: 10px 12px; font: inherit; font-family: ui-monospace, monospace; }
+  input:focus { outline: none; border-color: #5b6cff; }
+  button { background: #2a2a3c; border: 1px solid #3a3a52; color: #e8e8f2; border-radius: 8px;
+    padding: 10px 14px; font: inherit; cursor: pointer; }
+  button:hover { background: #34344a; }
+  button.primary { background: #4a5bf0; border-color: #6273ff; }
+  button.primary:hover { background: #5b6cff; }
+  button:disabled { opacity: .45; cursor: default; }
+  #board { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 14px 0; }
+  .cell { aspect-ratio: 1; background: #15151f; border: 1px solid #2a2a3c; border-radius: 10px;
+    display: flex; align-items: center; justify-content: center; font-size: 42px; font-weight: 600;
+    cursor: pointer; user-select: none; transition: background .12s; }
+  .cell:hover { background: #1c1c2a; }
+  .cell.x { color: #58c4ff; }
+  .cell.o { color: #ff9a58; }
+  .cell.win { background: #1d3a26; border-color: #3ddc84; }
+  .cell.dead { cursor: default; }
+  .panel { background: #12121c; border: 1px solid #22222f; border-radius: 10px; padding: 12px 14px;
+    font: 12px/1.8 ui-monospace, "Cascadia Mono", monospace; color: #9a9ab0; }
+  .panel b { color: #e8e8f2; font-weight: 500; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #555;
+    margin-right: 6px; vertical-align: middle; }
+  .dot.ok { background: #3ddc84; box-shadow: 0 0 8px #3ddc84; }
+  .dot.warn { background: #ffb020; }
+  .dot.bad { background: #ff5a5a; }
+  #status { font-size: 13px; margin-bottom: 8px; }
+  .hint { font-size: 12px; color: #6c6c80; margin-top: 10px; }
+  #log { max-height: 130px; overflow-y: auto; white-space: pre-wrap; font-size: 11px;
+    color: #6f6f88; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>P2P 井字棋 · 链路诊断</h1>
+  <div class="sub">用的是和 Pikwip 完全相同的一套：MQTT 信令 + WebRTC 直连。只传几十字节。</div>
+
+  <div class="row">
+    <input id="room" placeholder="房间号（4-8 位数字）" inputmode="numeric" maxlength="8">
+    <button id="go" class="primary">进入</button>
+  </div>
+
+  <div id="status"><span id="dot" class="dot"></span><span id="st">未连接</span></div>
+
+  <div id="board"></div>
+
+  <div class="panel">
+    <div>角色 <b id="role">—</b>　对手 <b id="peer">—</b></div>
+    <div>连接耗时 <b id="ctime">—</b>　往返延迟 <b id="rtt">—</b></div>
+    <div>信令 <b id="sig">—</b>　传输 <b id="chan">—</b></div>
+    <div id="log"></div>
+  </div>
+  <div class="hint">两人用同一个房间号进入。都进来后棋盘就能互相同步 —— 能互通说明 P2P 打通了。</div>
+</div>
+
+<script src="trystero.bundle.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const ICE_SERVERS = [
+  { urls: 'stun:stun.chat.bilibili.com:3478' },
+  { urls: 'stun:stun.miwifi.com:3478' },
+  { urls: 'stun:stun.hitv.com:3478' },
+  { urls: 'stun:stun.cdnbye.com:3478' },
+  { urls: 'stun:stun.l.google.com:19302' },
+];
+const ROOM_CFG = {
+  appId: 'lcs-ttt-v1',
+  relayUrls: ['wss://broker.emqx.io:8084/mqtt'],
+  trickleIce: true,
+  rtcConfig: { iceServers: ICE_SERVERS },
+};
+
+const S = { room: null, me: null, role: null, peer: null, board: Array(9).fill(''), turn: 'X',
+  over: false, joinedAt: 0, connectedAt: 0, rtt: null, act: null, log: [] };
+
+function log(m) {
+  const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  S.log.push(t + '  ' + m);
+  if (S.log.length > 60) S.log.shift();
+  $('log').textContent = S.log.join('\n');
+  $('log').scrollTop = 1e6;
+}
+function setStatus(cls, text) { $('dot').className = 'dot ' + cls; $('st').textContent = text; }
+function fmtMs(ms) { return ms == null ? '—' : Math.round(ms) + ' ms'; }
+
+function render() {
+  const b = $('board');
+  b.innerHTML = '';
+  S.board.forEach((v, i) => {
+    const d = document.createElement('div');
+    d.className = 'cell' + (v ? ' ' + v.toLowerCase() : '') + (S.over ? ' dead' : '');
+    d.textContent = v;
+    d.onclick = () => play(i);
+    b.appendChild(d);
+  });
+  $('role').textContent = S.role || '—';
+  $('peer').textContent = S.peer ? S.peer.slice(0, 6) : '—';
+  $('ctime').textContent = S.connectedAt ? fmtMs(S.connectedAt - S.joinedAt) : '—';
+  $('rtt').textContent = fmtMs(S.rtt);
+}
+
+function winner() {
+  const L = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+  for (const [a,b,c] of L) if (S.board[a] && S.board[a] === S.board[b] && S.board[a] === S.board[c]) return S.board[a];
+  return S.board.every((x) => x) ? 'draw' : null;
+}
+
+function applyMove(i, mark) {
+  if (S.board[i]) return;
+  S.board[i] = mark;
+  S.turn = mark === 'X' ? 'O' : 'X';
+  const w = winner();
+  if (w) {
+    S.over = true;
+    log(w === 'draw' ? '平局' : w + ' 赢了');
+    setStatus(w === 'draw' ? 'warn' : 'ok', w === 'draw' ? '平局' : (w === S.role ? '你赢了' : '对手赢了'));
+  }
+  render();
+}
+
+function play(i) {
+  if (!S.act || S.over || S.board[i] || S.turn !== S.role) return;
+  applyMove(i, S.role);
+  S.act.send({ t: 'move', i, m: S.role });
+}
+
+async function join(code) {
+  $('go').disabled = true;
+  setStatus('warn', '连接信令中…');
+  $('sig').textContent = 'connecting';
+  try {
+    S.joinedAt = performance.now();
+    S.room = await window.Trystero.joinMqtt(ROOM_CFG, 'ttt-' + code);
+    $('sig').textContent = 'ok';
+    log('信令已连上，等待对手…');
+    setStatus('warn', '已进入房间，等待对手…');
+
+    const [sendMove, onMove] = S.room.makeAction('mv');
+    const [sendPing, onPing] = S.room.makeAction('pg');
+    const [sendPong, onPong] = S.room.makeAction('po');
+
+    S.room.onPeerJoin((pid) => {
+      S.peer = pid;
+      S.connectedAt = performance.now();
+      S.role = S.role || 'X';
+      log('对手加入 ' + pid.slice(0, 6));
+      setStatus('ok', '已连接');
+      $('chan').textContent = 'open';
+      render();
+      // 对手是后来者 → O
+      sendPing({ t: Date.now() }, pid).catch(() => {});
+      sendMove({ t: 'hello', role: S.role }, pid).catch(() => {});
+      setTimeout(() => sendPing({ t: Date.now() }, pid).catch(() => {}), 500);
+    });
+
+    S.room.onPeerLeave((pid) => {
+      log('对手离开 ' + String(pid).slice(0, 6));
+      setStatus('bad', '对手已断开');
+      $('chan').textContent = 'closed';
+      S.act = null;
+    });
+
+    S.room.onError((e) => {
+      const code = (e && e.code) || 'unknown';
+      setStatus('bad', 'P2P 错误：' + code + (e && e.turnConfigured === false ? '（未配TURN）' : ''));
+      log('错误 code=' + code + ' msg=' + ((e && e.message) || ''));
+    });
+
+    onMove((d, ctx) => {
+      if (d.t === 'hello') {
+        S.role = d.role === 'X' ? 'O' : 'X';
+        render();
+        return;
+      }
+      applyMove(d.i, d.m);
+    });
+    onPing((d, ctx) => { sendPong({ t: d.t }, ctx.peerId).catch(() => {}); });
+    onPong((d) => { S.rtt = Date.now() - d.t; render(); });
+
+    // 定期测 RTT
+    setInterval(() => {
+      if (!S.peer) return;
+      sendPing({ t: Date.now() }, S.peer).catch(() => {});
+    }, 2000);
+
+    const peers = S.room.getPeers && S.room.getPeers();
+    if (peers) {
+      const ids = Object.keys(peers);
+      if (ids.length) { S.peer = ids[0]; S.role = S.role || 'O'; S.connectedAt = performance.now(); }
+    }
+    S.act = { send: sendMove };
+    render();
+  } catch (e) {
+    setStatus('bad', '进入失败：' + (e && e.message || e));
+    log('join 失败 ' + String(e && e.message || e));
+    $('go').disabled = false;
+  }
+}
+
+$('go').onclick = () => {
+  const code = ($('room').value || '').trim();
+  if (!/^\d{3,8}$/.test(code)) { setStatus('warn', '房间号要 3-8 位数字'); return; }
+  join(code);
+};
+$('room').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('go').click(); });
+
+const preset = new URLSearchParams(location.search).get('room');
+if (preset) { $('room').value = preset; }
+render();
+window.__ttt = S;
+</script>
+</body>
+</html>
