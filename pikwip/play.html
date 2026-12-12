@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>联机房主 · P1</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0d0b12;color:#e8e6f0;
+    font:13px/1.5 system-ui,"Segoe UI","Microsoft YaHei",sans-serif;overflow:hidden}
+  #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+  #unity-canvas{width:100%;height:100%;display:block;background:#000;outline:none}
+  #bar{position:fixed;left:10px;top:10px;z-index:9;background:rgba(18,16,26,.88);
+    border:1px solid #2c2740;border-radius:10px;padding:10px 12px;max-width:min(520px,86vw);
+    backdrop-filter:blur(8px);box-shadow:0 8px 24px rgba(0,0,0,.45)}
+  #bar.hide{display:none}
+  .row{display:flex;align-items:center;gap:8px;margin:4px 0;flex-wrap:wrap}
+  .k{color:#8f8aa8;min-width:52px;font-size:12px}
+  .v{font-variant-numeric:tabular-nums}
+  .dot{width:8px;height:8px;border-radius:50%;background:#4a4560;display:inline-block}
+  .dot.ok{background:#3ddc84;box-shadow:0 0 8px #3ddc84}
+  .dot.warn{background:#f7b731}
+  button{background:#2a2440;color:#e8e6f0;border:1px solid #3d3557;border-radius:8px;
+    padding:6px 11px;cursor:pointer;font:inherit;font-size:12px}
+  button:hover{background:#352d52}
+  button.primary{background:#3ddc84;color:#08130c;border-color:#3ddc84;font-weight:600}
+  button.primary:disabled{background:#2a2440;color:#6b6486;border-color:#3d3557;cursor:default}
+  input.link{flex:1;min-width:180px;background:#151222;border:1px solid #2c2740;color:#9c96b8;
+    border-radius:7px;padding:6px 8px;font:12px ui-monospace,Consolas,monospace}
+  #boot{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+    flex-direction:column;gap:10px;background:#0d0b12;z-index:20}
+  #boot .t{font-size:15px;color:#cfc9e6}
+  #boot .bar{width:min(360px,70vw);height:6px;background:#221d33;border-radius:3px;overflow:hidden}
+  #boot .bar i{display:block;height:100%;width:0;background:#3ddc84;transition:width .2s}
+  #hint{position:fixed;right:10px;bottom:10px;max-width:min(420px,80vw);z-index:9;
+    background:rgba(18,16,26,.88);border:1px solid #2c2740;border-radius:10px;
+    padding:8px 11px;color:#9c96b8;font-size:12px;line-height:1.6}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="unity-canvas" tabindex="0"></canvas></div>
+
+<div id="bar">
+  <div class="row"><b style="color:#cfc9e6">Pikwip 联机 · 你是 P1</b>
+    <span style="flex:1"></span>
+    <button id="btnToggle" title="隐藏面板">面板</button>
+    <button id="btnFull" title="全屏">全屏</button>
+  </div>
+  <div class="row"><span class="k">房号</span><span class="v" id="room">—</span>
+    <span class="k" style="min-width:auto">状态</span><span class="dot" id="dotPeer"></span><span class="v" id="peerState">未开房</span>
+  </div>
+  <div class="row"><span class="k">好友链接</span>
+    <input class="link" id="link" readonly value="—">
+    <button id="btnCopy">复制</button>
+  </div>
+  <div class="row">
+    <button class="primary" id="btnStart">开房并开始推流</button>
+    <span class="k">画面</span><span class="v" id="capState">—</span>
+    <span class="k">声音</span><span class="v" id="audState">—</span>
+    <span class="k">网络</span><span class="v" id="netState">—</span>
+  </div>
+  <div class="row"><span class="k">同步降级</span>
+    <span style="display:flex;gap:10px;color:#9c96b8;font-size:12px">
+      <label><input type="checkbox" id="chkManual"> 手动信令</label>
+      <label><input type="checkbox" id="chkNoAudio"> 不发声音</label>
+    </span>
+  </div>
+  <div id="manualBox" style="display:none">
+    <textarea id="answerIn" placeholder="手动模式：把好友页的 answer 粘到这里" rows="3"
+      style="width:100%;background:#151222;border:1px solid #2c2740;color:#9c96b8;border-radius:7px;padding:6px;font:12px ui-monospace">
+    </textarea>
+    <div class="row"><button id="btnAns">应用 answer</button>
+      <button id="btnCopyOffer">复制 offer</button></div>
+  </div>
+</div>
+
+<div id="hint">
+  <b style="color:#cfc9e6">本页就是游戏本体</b>（itch 上的 Unity WebGL 版）。
+  好友用浏览器打开链接即可，P2 用方向键、鼠标点物、手机能出触屏手柄。<br>
+  <span style="color:#6b6486">不需要 Pikwip.exe，也没有窗口捕获弹窗。</span>
+</div>
+
+<div id="boot">
+  <div class="t" id="bootText">正在加载游戏…</div>
+  <div class="bar"><i id="bootBar"></i></div>
+  <div style="color:#6b6486;font-size:12px">首次约 33MB，本地服务，很快</div>
+</div>
+
+<script src="trystero.bundle.js"></script>
+<script>
+// ---------- 1. 音频拦截：把 Unity 的 WebAudio 输出额外接一路到 MediaStreamDestination
+(function hookAudio() {
+  const Orig = window.AudioContext || window.webkitAudioContext;
+  if (!Orig) return;
+  const origConnect = AudioNode.prototype.connect;
+  window.__acCtx = null;
+  window.__acDest = null;
+  function Ctx(...args) {
+    const ctx = new Orig(...args);
+    if (!window.__acCtx) {
+      window.__acCtx = ctx;
+      try { window.__acDest = ctx.createMediaStreamDestination(); } catch (e) {}
+    }
+    return ctx;
+  }
+  Ctx.prototype = Orig.prototype;
+  window.AudioContext = Ctx;
+  window.webkitAudioContext = Ctx;
+  AudioNode.prototype.connect = function (dest, ...rest) {
+    const r = origConnect.apply(this, [dest, ...rest]);
+    try {
+      if (window.__acDest && window.__acCtx && dest === window.__acCtx.destination) {
+        origConnect.apply(this, [window.__acDest, ...rest]);
+      }
+    } catch (e) {}
+    return r;
+  };
+})();
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('unity-canvas');
+const qs = new URLSearchParams(location.search);
+let room = (qs.get('room') || '').trim() ||
+  String(1000 + Math.floor(Math.random() * 9000));
+
+const state = {
+  pc: null, dc: null, stream: null, sender: null,
+  connected: false, offerSdp: null, lastAnswer: null,
+  iceSeenGuest: 0, rtt: null, fps: 0, kbps: 0, unity: null,
+};
+
+// ---------- 2. Unity WebGL 加载
+const cfg = {
+  dataUrl: '/game/Build/Pikwip.data',
+  frameworkUrl: '/game/Build/Pikwip.framework.js',
+  codeUrl: '/game/Build/Pikwip.wasm',
+  streamingAssetsUrl: '/game/StreamingAssets',
+  companyName: 'cookiecrayon',
+  productName: 'Pikwip',
+  productVersion: '1.1',
+};
+
+(function loadUnity() {
+  const s = document.createElement('script');
+  s.src = '/game/Build/Pikwip.loader.js';
+  s.onload = () => {
+    if (typeof createUnityInstance !== 'function') {
+      $('bootText').textContent = 'loader 未提供 createUnityInstance';
+      return;
+    }
+    createUnityInstance(canvas, cfg, (p) => {
+      const pct = Math.round(p * 100);
+      $('bootBar').style.width = pct + '%';
+      $('bootText').textContent = '正在加载游戏… ' + pct + '%';
+    }).then((inst) => {
+      state.unity = inst;
+      window.unityInstance = inst;
+      $('boot').style.display = 'none';
+      canvas.focus();
+      $('capState').textContent = canvas.width + '×' + canvas.height;
+      if (qs.get('auto') === '1') {
+        setTimeout(() => {
+          const b = $('btnStart');
+          if (b && !b.disabled && !state.pc) b.click();
+        }, 800);
+      }
+    }).catch((e) => {
+      $('bootText').textContent = '加载失败：' + (e && e.message ? e.message : e);
+    });
+  };
+  s.onerror = () => { $('bootText').textContent = '拿不到 /game/Build/Pikwip.loader.js'; };
+  document.body.appendChild(s);
+})();
+
+// ---------- 3. 键盘注入（Unity WebGL 读 keyCode / code）
+const KEYCODE = {
+  ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+  Space: 32, ShiftLeft: 16, ShiftRight: 16, Enter: 13, Escape: 27,
+  ControlLeft: 17, ControlRight: 17, Tab: 9,
+  KeyA: 65, KeyB: 66, KeyC: 67, KeyD: 68, KeyE: 69, KeyF: 70, KeyG: 71,
+  KeyH: 72, KeyI: 73, KeyJ: 74, KeyK: 75, KeyL: 76, KeyM: 77, KeyN: 78,
+  KeyO: 79, KeyP: 80, KeyQ: 81, KeyR: 82, KeyS: 83, KeyT: 84, KeyU: 85,
+  KeyV: 86, KeyW: 87, KeyX: 88, KeyY: 89, KeyZ: 90,
+};
+const KEYNAME = { 32: ' ', 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight',
+  40: 'ArrowDown', 13: 'Enter', 27: 'Escape', 16: 'Shift', 17: 'Control', 9: 'Tab' };
+
+let held = new Set();
+// ① 直达通道：framework.js 里暴露的 Unity 键盘回调（绕过合成事件被丢弃的问题）
+// ② 兜底：合成 KeyboardEvent（部分版本/浏览器接受）
+function fireKey(type, code) {
+  const kc = KEYCODE[code] || 0;
+  if (!kc) return;
+  const key = KEYNAME[kc] || (code.startsWith('Key') ? code.slice(3).toLowerCase() : code);
+  const evType = type === 'keydown' ? 'keydown' : 'keyup';
+  const hs = window.__lcsKeyHandlers && window.__lcsKeyHandlers[evType];
+  if (hs && hs.length) {
+    const fake = {
+      location: 0,
+      ctrlKey: held.has('ControlLeft') || held.has('ControlRight'),
+      shiftKey: held.has('ShiftLeft') || held.has('ShiftRight'),
+      altKey: false, metaKey: false, repeat: false,
+      charCode: 0, keyCode: kc, which: kc,
+      key, code, char: '', locale: '',
+      preventDefault() { window.__lcsPrevented = (window.__lcsPrevented || 0) + 1; },
+    };
+    for (const h of hs) { try { h(fake); } catch (e) { window.__lcsKeyErr = String(e); } }
+    return;
+  }
+  for (const t of [canvas, document, window]) {
+    const ev = new KeyboardEvent(type, {
+      code, key, bubbles: true, cancelable: true, composed: true, view: window,
+    });
+    try {
+      Object.defineProperty(ev, 'keyCode', { get: () => kc });
+      Object.defineProperty(ev, 'which', { get: () => kc });
+      Object.defineProperty(ev, 'charCode', { get: () => 0 });
+    } catch (e) {}
+    try { t.dispatchEvent(ev); } catch (e) {}
+  }
+}
+function syncKeys(next) {
+  const n = new Set(next || []);
+  for (const c of [...held]) if (!n.has(c)) fireKey('keyup', c);
+  for (const c of n) if (!held.has(c)) fireKey('keydown', c);
+  held = n;
+  $('netState').textContent = held.size ? [...held].join(' ') : ($('netState').textContent || '');
+}
+function releaseAll() {
+  for (const c of [...held]) fireKey('keyup', c);
+  held = new Set();
+}
+
+// ---------- 4. 鼠标注入（好友鼠标 → canvas 上的真实鼠标事件）
+let mouseState = { x: 0.5, y: 0.5, b: 0 };
+function fireMouse(type, clientX, clientY, buttons) {
+  const ev = new MouseEvent(type, {
+    clientX, clientY, button: 0, buttons, bubbles: true, cancelable: true, view: window,
+  });
+  try { canvas.dispatchEvent(ev); } catch (e) {}
+}
+function applyMouse(m) {
+  if (!m) return;
+  const r = canvas.getBoundingClientRect();
+  const x = r.left + Math.min(1, Math.max(0, m.x)) * r.width;
+  const y = r.top + Math.min(1, Math.max(0, m.y)) * r.height;
+  fireMouse('mousemove', x, y, m.b & 1 ? 1 : 0);
+  const wasDown = mouseState.b & 1, isDown = m.b & 1;
+  if (isDown !== wasDown) fireMouse(isDown ? 'mousedown' : 'mouseup', x, y, isDown ? 1 : 0);
+  mouseState = { x: m.x, y: m.y, b: m.b };
+}
+
+// ---------- 5. 好友链接（好友页在公网静态托管，只带房号，不需要你的机器公网可达）
+const GUEST_BASE = 'https://cuihuaji.github.io/pikwip/';
+function refreshLink() {
+  $('link').value = GUEST_BASE + '?room=' + room;
+  $('room').textContent = room;
+}
+refreshLink();
+$('btnCopy').onclick = () => {
+  navigator.clipboard.writeText($('link').value).catch(() => {});
+  $('btnCopy').textContent = '已复制';
+  setTimeout(() => { $('btnCopy').textContent = '复制'; }, 1200);
+};
+
+// ---------- 6. 推流：Trystero（公共 MQTT 配对，零自建服务器、零端口、零防火墙）
+const P2P_APPID = 'pikwip-lcs-v1';
+const P2P_RELAYS = ['wss://broker.emqx.io:8084/mqtt'];
+let p2pRoom = null;
+
+function grabStream() {
+  if (!canvas.width || !canvas.height) throw new Error('canvas 还是 0×0，等游戏加载完再点');
+  const video = canvas.captureStream(60);
+  const vt = video.getVideoTracks()[0];
+  if (!vt) throw new Error('拿不到 canvas 视频轨（canvas.captureStream 返回空）');
+  state.stream = video;
+  let audioTrack = null;
+  if (!$('chkNoAudio').checked) {
+    try {
+      if (window.__acDest && window.__acDest.stream.getAudioTracks().length) {
+        audioTrack = window.__acDest.stream.getAudioTracks()[0];
+      }
+    } catch (e) {}
+  }
+  return { video, audioTrack };
+}
+
+function teardown() {
+  if (p2pRoom) { try { p2pRoom.leave(); } catch (e) {} p2pRoom = null; }
+  state.ctl = null;
+  state.connected = false;
+  $('peerState').textContent = '未开房';
+  $('dotPeer').className = 'dot';
+}
+
+async function startPeer() {
+  teardown();
+  if (!window.Trystero || !window.Trystero.joinMqtt) {
+    throw new Error('trystero.bundle.js 没加载（应与页面放在同一目录）');
+  }
+  const { video, audioTrack } = grabStream();
+  const vt = video.getVideoTracks()[0];
+  const s = vt.getSettings ? vt.getSettings() : {};
+  $('capState').textContent = (s.width || canvas.width) + '×' + (s.height || canvas.height) + ' canvas';
+  $('audState').textContent = audioTrack ? '已接入' : ($('chkNoAudio').checked ? '已关闭' : '无音轨');
+  if (audioTrack) { try { video.addTrack(audioTrack); } catch (e) {} }
+
+  $('peerState').textContent = '正在连配对网络…';
+  p2pRoom = window.Trystero.joinMqtt({ appId: P2P_APPID, relayUrls: P2P_RELAYS }, 'pikwip-' + room);
+  await p2pRoom.ready;
+
+  // 监听先注册，再推流：这样“未来加入的 peer”也能收到画面
+  const ctl = p2pRoom.makeAction('ctl');
+  state.ctl = ctl;
+  ctl.onMessage((m) => {
+    if (!m) return;
+    if (m.t === 'in') { syncKeys(m.k || []); if (m.m) applyMouse(m.m); }
+    else if (m.t === 'pong') state.rtt = Math.max(0, Math.round(performance.now() - m.c));
+  });
+
+  p2pRoom.onPeerJoin(() => {
+    state.connected = true;
+    $('dotPeer').className = 'dot ok';
+    $('peerState').textContent = '好友已连接';
+    setTimeout(() => {
+      try { p2pRoom.addStream(video).catch(() => {}); } catch (e) {}
+      sendPing();
+    }, 300);
+  });
+  p2pRoom.onPeerLeave(() => {
+    state.connected = false;
+    $('dotPeer').className = 'dot warn';
+    $('peerState').textContent = '好友已离开，等他重进';
+    releaseAll();
+  });
+  p2pRoom.onError((e) => { $('peerState').textContent = 'P2P 错误：' + e; });
+
+  await p2pRoom.addStream(video);
+
+  $('peerState').textContent = '等待好友加入（房号 ' + room + '）';
+  refreshLink();
+}
+
+function sendPing() {
+  if (!state.ctl) return;
+  state.ctl.send({ t: 'ping', c: performance.now() }).catch(() => {});
+  setTimeout(sendPing, 1500);
+}
+
+setInterval(() => {
+  let n = 0;
+  try { n = Object.keys((p2pRoom && p2pRoom.getPeers()) || {}).length; } catch (e) {}
+  $('netState').textContent = (n ? n + ' 好友' : '无连接') + (state.rtt !== null ? ' ' + state.rtt + 'ms' : '');
+}, 1500);
+
+// ---------- 7. UI 绑定
+$('btnStart').onclick = async () => {
+  const btn = $('btnStart');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = '正在开房…';
+  if (window.__acCtx && window.__acCtx.state === 'suspended') {
+    try { await window.__acCtx.resume(); } catch (e) {}
+  }
+  try {
+    await startPeer();
+    btn.textContent = '已开房 · 点此重新开房';
+    btn.classList.remove('primary');
+  } catch (e) {
+    btn.textContent = '开房失败 · 点此重试';
+    $('peerState').textContent = '失败：' + (e && e.message ? e.message : e);
+    $('dotPeer').className = 'dot warn';
+  } finally {
+    btn.disabled = false;
+  }
+};
+$('btnFull').onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+};
+$('btnToggle').onclick = () => { $('bar').classList.add('hide'); };
+document.addEventListener('dblclick', () => { $('bar').classList.remove('hide'); });
+$('chkManual').onchange = () => {
+  $('manualBox').style.display = $('chkManual').checked ? 'block' : 'none';
+};
+
+window.addEventListener('blur', () => releaseAll());
+window.addEventListener('beforeunload', () => releaseAll());
+
+// 自动化测试钩子
+window.__dbg = () => ({
+  room,
+  unity: !!state.unity,
+  canvas: canvas.width + 'x' + canvas.height,
+  audio: (window.__acDest && window.__acDest.stream.getAudioTracks().length) || 0,
+  signaling: !!window.Trystero,
+  peers: p2pRoom ? Object.keys(p2pRoom.getPeers() || {}) : [],
+  connected: state.connected,
+  rtt: state.rtt,
+  held: [...held],
+  stream: state.stream ? 'live' : null,
+});
+window.__fire = (code, down) => { fireKey(down ? 'keydown' : 'keyup', code); };
+</script>
+</body>
+</html>

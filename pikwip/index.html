@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Pikwip 联机 · P2</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #0d0d12; color: #eaeaf0;
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #v { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #gate { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 14px; background: #0d0d12; z-index: 10; text-align: center; padding: 24px; }
+  #gate.hide { display: none; }
+  h1 { font-size: 20px; margin: 0; font-weight: 650; }
+  .sub { color: #8b8b9a; font-size: 13px; }
+  #roomIn { width: 220px; max-width: 80vw; padding: 12px 14px; font-size: 20px; text-align: center;
+    letter-spacing: 4px; border-radius: 10px; border: 1px solid #33333f; background: #17171f; color: #fff; }
+  button { padding: 11px 20px; border-radius: 10px; border: 0; font-size: 15px; font-weight: 600;
+    background: #5b6cff; color: #fff; cursor: pointer; }
+  button:active { transform: translateY(1px); }
+  #hud { position: fixed; left: 12px; top: 12px; z-index: 5; display: flex; gap: 8px; align-items: center;
+    background: rgba(10,10,16,.72); border: 1px solid #26263a; border-radius: 10px; padding: 7px 11px;
+    font-size: 12px; backdrop-filter: blur(8px); }
+  #hud.hide { display: none; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #666; }
+  .dot.ok { background: #3ddc84; box-shadow: 0 0 8px #3ddc84; }
+  .dot.warn { background: #ffb020; }
+  #hint { position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%); z-index: 4;
+    background: rgba(10,10,16,.86); border: 1px solid #2a2a3c; border-radius: 12px; padding: 14px 18px;
+    font-size: 14px; display: none; }
+  /* 触屏手柄 */
+  #pad { position: fixed; inset: 0; z-index: 6; display: none; pointer-events: none;
+    touch-action: none; }
+  #pad.on { display: block; }
+  #pad .side { position: absolute; bottom: 16px; display: flex; gap: 10px; pointer-events: auto; }
+  #pad .left { left: 16px; }
+  #pad .right { right: 16px; }
+  #pad .k { width: 62px; height: 62px; border-radius: 14px; background: rgba(28,28,40,.82);
+    border: 1px solid #3a3a52; color: #dfe0ee; font-size: 20px; display: flex; align-items: center;
+    justify-content: center; user-select: none; }
+  #pad .k.on { background: #5b6cff; border-color: #7d8bff; }
+</style>
+</head>
+<body>
+<div id="stage"><video id="v" playsinline autoplay></video></div>
+
+<div id="hud" class="hide">
+  <span id="dot" class="dot"></span>
+  <span id="st">未连接</span>
+  <span id="rtt" style="color:#8b8b9a"></span>
+</div>
+
+<div id="hint"></div>
+
+<div id="pad">
+  <div class="side left">
+    <div class="k" data-k="ArrowLeft">◀</div>
+    <div class="k" data-k="ArrowUp">▲</div>
+  </div>
+  <div class="side right">
+    <div class="k" data-k="ArrowDown">▼</div>
+    <div class="k" data-k="ArrowRight">▶</div>
+  </div>
+</div>
+
+<div id="gate">
+  <h1>Pikwip 联机 · P2</h1>
+  <div class="sub">输入房主给你的房号</div>
+  <input id="roomIn" inputmode="numeric" placeholder="1234" autocomplete="off">
+  <button id="btnJoin">加入</button>
+  <div class="sub" id="gateSt"></div>
+</div>
+
+<script src="trystero.bundle.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const qs = new URLSearchParams(location.search);
+const P2P_APPID = 'pikwip-lcs-v1';
+const P2P_RELAYS = ['wss://broker.emqx.io:8084/mqtt'];
+
+const st = { room: null, joined: false, peer: null, rtt: null, keys: new Set(), buttons: 0 };
+window.__st = st;
+
+function setDot(cls, text) { $('dot').className = 'dot ' + cls; $('st').textContent = text; }
+function hint(msg, ms) {
+  const h = $('hint');
+  h.textContent = msg; h.style.display = 'block';
+  clearTimeout(hint._t); hint._t = setTimeout(() => { h.style.display = 'none'; }, ms || 2600);
+}
+
+let roomObj = null, ctl = null;
+
+async function join(code) {
+  code = String(code || '').trim();
+  if (!/^\d{3,8}$/.test(code)) { $('gateSt').textContent = '房号是 3–8 位数字'; return; }
+  if (!window.Trystero || !window.Trystero.joinMqtt) { $('gateSt').textContent = '配对库没加载'; return; }
+  st.room = code;
+  history.replaceState(null, '', '?room=' + code);
+  $('gateSt').textContent = '正在连配对网络…';
+  $('btnJoin').disabled = true;
+
+  try {
+    roomObj = window.Trystero.joinMqtt({ appId: P2P_APPID, relayUrls: P2P_RELAYS }, 'pikwip-' + code);
+    await roomObj.ready;
+    st.joined = true;
+    $('gate').classList.add('hide');
+    $('hud').classList.remove('hide');
+    setDot('warn', '已进入房号 ' + code + '，等房主画面…');
+
+    ctl = roomObj.makeAction('ctl');
+    ctl.onMessage((m) => {
+      if (!m) return;
+      if (m.t === 'ping') ctl.send({ t: 'pong', c: m.c }).catch(() => {});
+      else if (m.t === 'pong' && m.c) st.rtt = Math.max(0, Math.round(performance.now() - m.c));
+    });
+
+    roomObj.onPeerStream((stream) => {
+      const v = $('v');
+      v.srcObject = stream;
+      v.play().then(() => {
+        setDot('ok', '已连接 · 可操作');
+        hint('连上了，用 ↑↓←→ / 触屏手柄操作', 3200);
+      }).catch(() => {
+        setDot('warn', '画面已到，点一下页面开始播放');
+        hint('点一下画面开始播放', 4000);
+      });
+    });
+    roomObj.onPeerJoin(() => { setDot('ok', '已连接'); });
+    roomObj.onPeerLeave(() => {
+      setDot('warn', '房主断开了');
+      hint('房主断开了，等他重开房', 4000);
+    });
+    roomObj.onError((e) => { setDot('warn', '错误：' + e); });
+
+    setInterval(() => {
+      let n = 0;
+      try { n = Object.keys((roomObj && roomObj.getPeers()) || {}).length; } catch (e) {}
+      if (!n) setDot('warn', '房号 ' + code + '，还没找到房主');
+      $('rtt').textContent = st.rtt !== null ? st.rtt + 'ms' : '';
+    }, 1500);
+  } catch (e) {
+    $('gateSt').textContent = '加入失败：' + (e && e.message ? e.message : e);
+    $('btnJoin').disabled = false;
+  }
+}
+
+// ---------- 输入采集
+function sendInput() {
+  if (!ctl) { st.noCtl = (st.noCtl || 0) + 1; return; }
+  st.sends = (st.sends || 0) + 1;
+  ctl.send({ t: 'in', k: [...st.keys], b: st.buttons }).then(() => {
+    st.sentOk = (st.sentOk || 0) + 1;
+  }).catch((e) => {
+    st.sendErr = String(e && e.message || e);
+  });
+}
+const KEYMAP = {
+  ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown',
+  Space: 'Space', ShiftLeft: 'ShiftLeft', ShiftRight: 'ShiftRight',
+  KeyW: 'KeyW', KeyA: 'KeyA', KeyS: 'KeyS', KeyD: 'KeyD',
+};
+window.addEventListener('keydown', (e) => {
+  if (!ctl) return;
+  const c = KEYMAP[e.code];
+  if (!c) return;
+  e.preventDefault();
+  if (!st.keys.has(c)) { st.keys.add(c); sendInput(); }
+}, { passive: false });
+window.addEventListener('keyup', (e) => {
+  if (!ctl) return;
+  const c = KEYMAP[e.code];
+  if (!c) return;
+  e.preventDefault();
+  st.keys.delete(c); sendInput();
+}, { passive: false });
+window.addEventListener('blur', () => { if (st.keys.size) { st.keys.clear(); sendInput(); } });
+
+// 鼠标（给游戏内的点击用）
+$('v').addEventListener('mousemove', (e) => {
+  if (!ctl) return;
+  const r = $('v').getBoundingClientRect();
+  // 只把真正落在画面内的部分映射过去
+  const nx = (e.clientX - r.left) / r.width, ny = (e.clientY - r.top) / r.height;
+  if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
+  ctl.send({ t: 'in', k: [...st.keys], b: st.buttons, m: { x: nx, y: ny, b: st.buttons } }).catch(() => {});
+});
+$('v').addEventListener('mousedown', () => { if (ctl) { st.buttons = 1; sendInput(); } });
+window.addEventListener('mouseup', () => { if (ctl && st.buttons) { st.buttons = 0; sendInput(); } });
+
+// 触屏手柄（手机打开自动出现）
+const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+if (isTouch) {
+  $('pad').classList.add('on');
+  document.querySelectorAll('#pad .k').forEach((el) => {
+    const code = el.dataset.k;
+    const down = (ev) => { ev.preventDefault(); el.classList.add('on'); st.keys.add(code); sendInput(); };
+    const up = (ev) => { ev.preventDefault(); el.classList.remove('on'); st.keys.delete(code); sendInput(); };
+    el.addEventListener('touchstart', down, { passive: false });
+    el.addEventListener('touchend', up, { passive: false });
+    el.addEventListener('touchcancel', up, { passive: false });
+  });
+}
+
+// 点击补播（浏览器要求手势才给声音）
+document.addEventListener('pointerdown', () => {
+  const v = $('v');
+  if (v && v.paused && v.srcObject) v.play().catch(() => {});
+});
+
+$('btnJoin').onclick = () => join($('roomIn').value);
+$('roomIn').addEventListener('keydown', (e) => { if (e.key === 'Enter') join($('roomIn').value); });
+
+window.__join = join;
+const preset = qs.get('room');
+if (preset) { $('roomIn').value = preset; join(preset); }
+</script>
+</body>
+</html>
